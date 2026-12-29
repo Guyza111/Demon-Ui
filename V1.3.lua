@@ -69,6 +69,12 @@ local function getRoot()
 	return c and c:FindFirstChild("HumanoidRootPart")
 end
 
+local function isFiniteVec3(v)
+	return typeof(v) == "Vector3"
+		and v.X == v.X and v.Y == v.Y and v.Z == v.Z
+		and math.abs(v.X) < 1e7 and math.abs(v.Y) < 1e7 and math.abs(v.Z) < 1e7
+end
+
 local function getGuiParent()
 	local ok, hui = pcall(function() return gethui and gethui() end)
 	if ok and hui then return hui end
@@ -196,9 +202,12 @@ end
 -- Noclip & โดดกลางอากาศ (Inf Jump)
 -- ==================================================
 local noclipSaved = {}
+local noclipActive = false
+
 local function setNoclip(char, on)
 	if not char then return end
 	if on then
+		noclipActive = true
 		for _, d in ipairs(char:GetDescendants()) do
 			if d:IsA("BasePart") then
 				if noclipSaved[d] == nil then
@@ -208,6 +217,7 @@ local function setNoclip(char, on)
 			end
 		end
 	else
+		noclipActive = false
 		for part, prev in pairs(noclipSaved) do
 			if part and part.Parent then
 				pcall(function() part.CanCollide = prev end)
@@ -219,7 +229,17 @@ end
 
 RunService.Stepped:Connect(function()
 	if S.Noclip then
-		setNoclip(LocalPlayer.Character, true)
+		local char = LocalPlayer.Character
+		if char then
+			if not noclipActive then setNoclip(char, true) end
+			for _, d in ipairs(char:GetDescendants()) do
+				if d:IsA("BasePart") and d.CanCollide then
+					d.CanCollide = false
+				end
+			end
+		end
+	elseif noclipActive then
+		setNoclip(LocalPlayer.Character, false)
 	end
 end)
 
@@ -263,6 +283,7 @@ end
 
 local function isVisibleWall(origin, targetPart, ignoreModel)
 	if not S.WallCheck then return true end
+	if not isFiniteVec3(origin) or not targetPart or not targetPart.Parent then return false end
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	local filters = {}
@@ -271,7 +292,11 @@ local function isVisibleWall(origin, targetPart, ignoreModel)
 	params.FilterDescendantsInstances = filters
 
 	local dir = targetPart.Position - origin
-	local res = workspace:Raycast(origin, dir, params)
+	if not isFiniteVec3(dir) or dir.Magnitude < 0.01 then return false end
+	local ok, res = pcall(function()
+		return workspace:Raycast(origin, dir, params)
+	end)
+	if not ok then return false end
 	if not res then return true end
 	return res.Instance:IsDescendantOf(targetPart.Parent)
 end
@@ -295,7 +320,7 @@ local function getAimTarget()
 				if f and f:IsA("BasePart") then part = f break end
 			end
 			part = part or c:FindFirstChild("HumanoidRootPart")
-			if part then
+			if part and isFiniteVec3(part.Position) then
 				local offset = (S.AimPart == "คอ" and (part.Name == "Torso" or part.Name == "HumanoidRootPart"))
 					and Vector3.new(0, 1.15, 0) or Vector3.zero
 				local worldPos = part.Position + offset
@@ -315,34 +340,58 @@ local function getAimTarget()
 	return bestPart
 end
 
+local cachedAimPart = nil
+task.spawn(function()
+	while true do
+		task.wait(0.08)
+		if S.AimOn or S.SilentOn then
+			local ok, res = pcall(getAimTarget)
+			cachedAimPart = (ok and res and res.Parent) and res or nil
+		else
+			cachedAimPart = nil
+		end
+	end
+end)
+
 pcall(function()
 	local canHook = type(hookmetamethod) == "function"
 		and type(getnamecallmethod) == "function"
 		and type(checkcaller) == "function"
 	if not canHook then return end
+
+	local inSilentHook = false
 	local oldNamecall
 	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-		if S.SilentOn and not checkcaller() then
-			local method = getnamecallmethod()
-			local targetPart = getAimTarget()
-			if targetPart then
-				if method == "Raycast" and self == workspace then
-					local args = { ... }
-					if typeof(args[1]) == "Vector3" then
-						local delta = targetPart.Position - args[1]
-						if delta.Magnitude > 0.001 then
-							args[2] = delta.Unit * 500
-							return oldNamecall(self, table.unpack(args))
+		if S.SilentOn and not inSilentHook then
+			local okCaller, isCaller = pcall(checkcaller)
+			if okCaller and not isCaller then
+				local targetPart = cachedAimPart
+				if targetPart and targetPart.Parent and isFiniteVec3(targetPart.Position) then
+					local method = getnamecallmethod()
+					if method == "Raycast" and self == workspace then
+						local args = { ... }
+						if isFiniteVec3(args[1]) then
+							local delta = targetPart.Position - args[1]
+							if isFiniteVec3(delta) and delta.Magnitude > 0.001 then
+								inSilentHook = true
+								args[2] = delta.Unit * 500
+								local ret = { oldNamecall(self, table.unpack(args)) }
+								inSilentHook = false
+								return table.unpack(ret)
+							end
 						end
-					end
-				elseif method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" then
-					local args = { ... }
-					if typeof(args[1]) == "Ray" then
-						local orig = args[1].Origin
-						local delta = targetPart.Position - orig
-						if delta.Magnitude > 0.001 then
-							args[1] = Ray.new(orig, delta.Unit * 500)
-							return oldNamecall(self, table.unpack(args))
+					elseif method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" then
+						local args = { ... }
+						if typeof(args[1]) == "Ray" and isFiniteVec3(args[1].Origin) then
+							local orig = args[1].Origin
+							local delta = targetPart.Position - orig
+							if isFiniteVec3(delta) and delta.Magnitude > 0.001 then
+								inSilentHook = true
+								args[1] = Ray.new(orig, delta.Unit * 500)
+								local ret = { oldNamecall(self, table.unpack(args)) }
+								inSilentHook = false
+								return table.unpack(ret)
+							end
 						end
 					end
 				end
@@ -479,6 +528,7 @@ end
 
 LocalPlayer.CharacterAdded:Connect(function(c)
 	table.clear(noclipSaved)
+	noclipActive = false
 	if S.Noclip then task.defer(setNoclip, c, true) end
 	if S.Invis then task.defer(setInvis, c, true) end
 end)
@@ -560,11 +610,15 @@ RunService.RenderStepped:Connect(function()
 	end
 
 	if S.AimOn and Camera then
-		local targetPart = getAimTarget()
-		if targetPart then
+		local targetPart = cachedAimPart
+		if targetPart and targetPart.Parent and isFiniteVec3(targetPart.Position) then
 			local offset = (S.AimPart == "คอ" and (targetPart.Name == "Torso" or targetPart.Name == "HumanoidRootPart"))
 				and Vector3.new(0, 1.15, 0) or Vector3.zero
-			Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, targetPart.Position + offset)
+			local aimPos = targetPart.Position + offset
+			local camPos = Camera.CFrame.Position
+			if (aimPos - camPos).Magnitude > 0.05 then
+				Camera.CFrame = CFrame.lookAt(camPos, aimPos)
+			end
 		end
 	end
 
@@ -576,6 +630,7 @@ RunService.RenderStepped:Connect(function()
 		lastEspStep = now
 	end
 
+	local vp = Camera.ViewportSize
 	for p, o in pairs(ESP) do
 		local c = p.Character
 		local ph = c and c:FindFirstChildOfClass("Humanoid")
@@ -586,15 +641,27 @@ RunService.RenderStepped:Connect(function()
 			setESPVis(o, false)
 		else
 			local rp, onScr = Camera:WorldToViewportPoint(pr.Position)
-			if not onScr then
+			if not onScr or rp.Z <= 0 then
 				setESPVis(o, false)
 			else
 				local hd = c:FindFirstChild("Head")
-				local topY = hd and Camera:WorldToViewportPoint(hd.Position + Vector3.new(0, 0.6, 0)).Y or (rp.Y - 40)
-				local botY = Camera:WorldToViewportPoint(pr.Position - Vector3.new(0, 3.2, 0)).Y
-				local hei = math.max(12, math.abs(botY - topY))
-				local wid = hei * 0.55
-				local l, rX, t, b = rp.X - wid / 2, rp.X + wid / 2, math.min(topY, botY), math.max(topY, botY)
+				local headPos = hd and (hd.Position + Vector3.new(0, hd.Size.Y * 0.65, 0)) or (pr.Position + Vector3.new(0, 2.4, 0))
+				local footOffset = (ph.HipHeight > 0 and ph.HipHeight or 2.2) + 0.8
+				local footPos = pr.Position - Vector3.new(0, footOffset, 0)
+
+				local topScr, topOk = Camera:WorldToViewportPoint(headPos)
+				local botScr, botOk = Camera:WorldToViewportPoint(footPos)
+				if not topOk and not botOk then
+					setESPVis(o, false)
+					continue
+				end
+
+				local t = math.clamp(topScr.Y, 0, vp.Y)
+				local b = math.clamp(botScr.Y, 0, vp.Y)
+				local hei = math.max(14, b - t)
+				local wid = math.clamp(hei * 0.55, 8, 260)
+				local cx = rp.X
+				local l, rX = cx - wid * 0.5, cx + wid * 0.5
 				local col = (p.Team and p.Team.TeamColor.Color) or S.ESP.Color
 
 				for i = 1, 4 do
@@ -611,7 +678,8 @@ RunService.RenderStepped:Connect(function()
 				if o[5] then o[5].Visible = showHp end
 				if o[6] then o[6].Visible = showHp end
 				if showHp and o[5] and o[6] then
-					local ratio, bx = math.clamp(ph.Health / ph.MaxHealth, 0, 1), l - 6
+					local ratio = math.clamp(ph.Health / ph.MaxHealth, 0, 1)
+					local bx = l - 7
 					o[5].From, o[5].To = Vector2.new(bx, t), Vector2.new(bx, b)
 					o[6].From, o[6].To = Vector2.new(bx, b - (hei * ratio)), Vector2.new(bx, b)
 					o[6].Color = Color3.fromRGB(255 * (1 - ratio), 255 * ratio, 60)
@@ -621,7 +689,7 @@ RunService.RenderStepped:Connect(function()
 					o[7].Visible = S.ESP.Name
 					if S.ESP.Name then
 						o[7].Text = p.DisplayName ~= "" and p.DisplayName or p.Name
-						o[7].Position = Vector2.new(rp.X, t - 16)
+						o[7].Position = Vector2.new(cx, math.max(12, t - 16))
 						o[7].Color = col
 					end
 				end
@@ -779,7 +847,7 @@ Vis:AddToggle("AntiLag", false, function(v)
 end, { Title = "FPS Boost (Anti-Lag)", Desc = "ลดเงา เอฟเฟกต์ และคุณภาพกราฟิกเพื่อเพิ่ม FPS" })
 
 -- ==================================================
--- เปิด/ปิดเมนูทันที, ลากขยับ, ปรับขนาด 80%, ปุ่มคำอธิบาย & เครดิต
+-- เปิด/ปิดเมนูทันที, ลากขยับ, ปรับขนาดได้จริง, ปุ่มคำอธิบาย & เครดิต
 -- ==================================================
 local function setupWindowControls(win, toggleKey)
 	local CoreGui = game:GetService("CoreGui")
@@ -927,6 +995,7 @@ local function setupWindowControls(win, toggleKey)
 	local hookedButtons = setmetatable({}, { __mode = "k" })
 	local hookedInfoRows = setmetatable({}, { __mode = "k" })
 	local hookedWinControls = setmetatable({}, { __mode = "k" })
+	local manualResizing = false
 
 	local function attachHelpButtons(rootFrame)
 		for _, obj in ipairs(rootFrame:GetDescendants()) do
@@ -1037,26 +1106,17 @@ local function setupWindowControls(win, toggleKey)
 	end
 
 	local function expandContentArea(rootFrame, tBtn)
-		for _, obj in ipairs(rootFrame:GetDescendants()) do
-			if obj.Name == "ResizeHandle" or obj.Name == "DemonInfoBtn" then continue end
-			if obj:IsA("UIFlexItem") then
-				pcall(function()
-					obj.FlexMode = Enum.UIFlexMode.Fill
-					obj.GrowRatio = 1
-				end)
-			end
-			if obj:IsA("ScrollingFrame") or obj:IsA("Frame") then
-				local abs = obj.AbsoluteSize
-				local parentAbs = obj.Parent and obj.Parent:IsA("GuiObject") and obj.Parent.AbsoluteSize or nil
-				local isSidebar = abs.X > 0 and abs.X <= 185 and abs.Y >= 180
-				local hasList = obj:FindFirstChildOfClass("UIListLayout") ~= nil
-				if not isSidebar and parentAbs and parentAbs.X > 260 then
-					if obj:IsA("ScrollingFrame") then
-						obj.Size = UDim2.new(1, -12, obj.Size.Y.Scale, obj.Size.Y.Offset)
-						obj.AutomaticCanvasSize = Enum.AutomaticSize.Y
-					elseif hasList and abs.X < parentAbs.X * 0.85 then
-						obj.Size = UDim2.new(1, -12, obj.Size.Y.Scale, obj.Size.Y.Offset)
-					end
+		if not manualResizing then
+			for _, obj in ipairs(rootFrame:GetDescendants()) do
+				if obj.Name == "ResizeHandle" or obj.Name == "DemonInfoBtn" then continue end
+				if obj:IsA("UIFlexItem") then
+					pcall(function()
+						obj.FlexMode = Enum.UIFlexMode.Fill
+						obj.GrowRatio = 1
+					end)
+				end
+				if obj:IsA("ScrollingFrame") then
+					obj.AutomaticCanvasSize = Enum.AutomaticSize.Y
 				end
 			end
 		end
@@ -1066,6 +1126,12 @@ local function setupWindowControls(win, toggleKey)
 	task.wait(0.3)
 	local targetGui, mainFrame = findMainFrame()
 	if not mainFrame then return end
+
+	for _, c in ipairs(mainFrame:GetDescendants()) do
+		if c:IsA("UIAspectRatioConstraint") or c:IsA("UISizeConstraint") then
+			pcall(function() c:Destroy() end)
+		end
+	end
 
 	local mainScale = mainFrame:FindFirstChildOfClass("UIScale")
 	if not mainScale then
@@ -1167,7 +1233,7 @@ local function setupWindowControls(win, toggleKey)
 	mainFrame.DescendantAdded:Connect(function(desc)
 		if desc:IsA("GuiObject") and desc.Name ~= "DemonInfoBtn" then
 			task.defer(function()
-				if mainFrame and mainFrame.Parent then
+				if mainFrame and mainFrame.Parent and not manualResizing then
 					hookCloseMinButtons(mainFrame)
 					expandContentArea(mainFrame, tBtn)
 				end
@@ -1192,23 +1258,25 @@ local function setupWindowControls(win, toggleKey)
 	local resizeInput, resizeStart, startSize
 	rh.InputBegan:Connect(function(inp)
 		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			manualResizing = true
 			resizeInput = inp
 			resizeStart = inp.Position
-			startSize = mainFrame.AbsoluteSize
+			startSize = mainFrame.Size
 		end
 	end)
 	UIS.InputChanged:Connect(function(inp)
-		if resizeInput and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+		if manualResizing and resizeInput and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
 			local delta = inp.Position - resizeStart
-			local invScale = (mainScale and mainScale.Scale > 0) and (1 / mainScale.Scale) or 1
-			mainFrame.Size = UDim2.fromOffset(
-				math.clamp((startSize.X + delta.X) * invScale, 320, 900),
-				math.clamp((startSize.Y + delta.Y) * invScale, 220, 680)
-			)
+			local w = math.clamp(startSize.X.Offset + delta.X, 320, 920)
+			local h = math.clamp(startSize.Y.Offset + delta.Y, 220, 700)
+			mainFrame.Size = UDim2.fromOffset(w, h)
 		end
 	end)
 	UIS.InputEnded:Connect(function(inp)
-		if inp == resizeInput then resizeInput = nil end
+		if inp == resizeInput then
+			resizeInput = nil
+			task.delay(0.15, function() manualResizing = false end)
+		end
 	end)
 end
 
