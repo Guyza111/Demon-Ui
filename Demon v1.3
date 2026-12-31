@@ -1,0 +1,121 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local Terrain = workspace:FindFirstChildOfClass("Terrain")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+local CREDIT_TITLE = "Demon UI"
+local CREDIT_AUTHOR = "Made by Thailand"
+local CREDIT_URL = "https://youtube.com/@djhkekfgkjdvjsjmvg3592?si=MKPOohmsu1KOl4UW"
+local CREDIT_SHORT = "youtube.com/@djhkekfgkjdvjsjmvg3592"
+local DEMON_LOGO_ASSET = "rbxassetid://137986450111383"
+
+local okLib, Library = pcall(function()
+	return loadstring(game:HttpGetAsync("https://pastefy.app/PcHrq47J/raw"))()
+end)
+if not okLib or type(Library) ~= "table" then
+	warn("[Demon UI] โหลด Library ไม่สำเร็จ:", Library)
+	return
+end
+
+local S = {
+	SpdOn = false, Spd = 16, JmpOn = false, Jmp = 50,
+	FlyOn = false, FlySpd = 60, FlyV = 0,
+	Noclip = false, InfJump = false,
+	AimOn = false, SilentOn = false, AimPart = "หัว",
+	FovOn = true, FovRadius = 120,
+	TeamCheck = true, WallCheck = true,
+	TpTarget = nil, SavedSpot = nil,
+	RapidSlash = false, SlashDelay = 0.08,
+	NewRapidFire = false, NewRapidDelay = 0.06,
+	AutoKillBot = false,
+	Invis = false,
+	HiddenPlayers = {},
+	ESP = { On = false, Team = true, Box = true, Hp = true, Name = true, Color = Color3.fromRGB(255, 80, 80) },
+}
+
+local AntiLag = {
+	Enabled = false,
+	Saved = { Shadows = nil, PostEffects = {}, Materials = {}, Emitters = {}, Water = nil },
+}
+
+local function notify(t, d)
+	pcall(function()
+		if Library and Library.Notify then
+			Library:Notify({ Title = t, Desc = d, Be = "Success" })
+		end
+	end)
+end
+
+local function copyToClipboard(text)
+	local fn = setclipboard or toclipboard or to_clipboard or (Clipboard and Clipboard.set)
+	if type(fn) == "function" then
+		pcall(fn, text)
+		notify("Credits", "คัดลอกลิงก์แล้ว")
+		return true
+	end
+	return false
+end
+
+local function getHum()
+	local c = LocalPlayer.Character
+	return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRoot()
+	local c = LocalPlayer.Character
+	return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local function getGuiParent()
+	local ok, hui = pcall(function() return gethui and gethui() end)
+	if ok and hui then return hui end
+	local okCore, core = pcall(function() return game:GetService("CoreGui") end)
+	if okCore and core then
+		local testOk = pcall(function()
+			local f = Instance.new("Folder")
+			f.Parent = core
+			f:Destroy()
+		end)
+		if testOk then return core end
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- ==================================================
+-- Anti-Lag (กู้คืนค่าเดิมได้)
+-- ==================================================
+local function setAntiLag(on)
+	AntiLag.Enabled = on
+	local sv = AntiLag.Saved
+	if on then
+		if sv.Shadows == nil then
+			sv.Shadows = Lighting.GlobalShadows
+			Lighting.GlobalShadows = false
+		end
+		if Terrain and sv.Water == nil then
+			sv.Water = {
+				WaveSize = Terrain.WaterWaveSize,
+				Reflectance = Terrain.WaterReflectance,
+				Transparency = Terrain.WaterTransparency,
+			}
+			Terrain.WaterWaveSize, Terrain.WaterReflectance, Terrain.WaterTransparency = 0, 0, 1
+		end
+		for _, inst in ipairs(Lighting:GetChildren()) do
+			if inst:IsA("PostEffect") and sv.PostEffects[inst] == nil then
+				sv.PostEffects[inst] = inst.Enabled
+				inst.Enabled = false
+			end
+		end
+		for _, d in ipairs(workspace:GetDescendants()) do
+			if (d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")) and sv.Emitters[d] == nil then
+				sv.Emitters[d] = d.Enabled
+				d.Enabled = false
+			elseif d:IsA("BasePart") and d.Material == Enum.Material.Glass and sv.Materials[d] == nil then
+				sv.Materials[d] = d.Material
+				d.Material = Enum.Material.SmoothPlastic
+			end
+		end
+		p
